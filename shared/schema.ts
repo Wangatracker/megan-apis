@@ -170,6 +170,14 @@ export const apiCategories: ApiCategory[] = [
         categoryId: "media-downloader",
         createdAt: "2025-11-10T12:00:00.000Z",
       },
+
+      {
+        id: "youtube-music",
+        name: "YouTube Music Streaming",
+        description: "Free YouTube Music catalogue and streaming API — search, suggestions, home, explore, charts, new releases, moods, artist/album/playlist pages, next queue, lyrics, and stream URLs. No API key, no login required.",
+        categoryId: "media-downloader",
+        createdAt: "2026-12-20T20:15:00.000Z",
+      },
     ],
   },
   {
@@ -1083,6 +1091,145 @@ const musicStreamingEndpoints: ApiEndpoint[] = [
     { name: "q", type: "string", required: true, description: "Bible question", default: "What is love?" },
     { name: "translation", type: "string", required: false, description: "Translation code (default: ESV)", default: "ESV", options: BIBLE_TRANSLATIONS }
   ], "json", "artificial-intelligence", "ai-specialized", "v0", "2025-12-01T10:00:00.000Z", "Bible AI", [SC.SUCCESS, SC.BAD_REQUEST, SC.SERVER_ERROR], 60),
+];
+
+// ─── MEDIA DOWNLOADER - YOUTUBE MUSIC STREAMING ─────────────────────────────
+
+const youtubeMusicEndpoints: ApiEndpoint[] = [
+  createEndpoint(
+    "/api/v2/music", "GET",
+    "API index — lists all YouTube Music streaming endpoints available under /api/v2/music/*.",
+    [],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS], 120
+  ),
+  createEndpoint(
+    "/api/v2/music/search", "GET",
+    "Search YouTube Music for songs, albums, artists, and playlists. Returns parsed tracks with id, type, title, artists, album, duration, thumbnail, and browseId.",
+    [{ name: "q", type: "string", required: true, description: "Search query", default: "faded alan walker" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/suggestions", "GET",
+    "Get search autocomplete suggestions from YouTube Music.",
+    [{ name: "q", type: "string", required: true, description: "Partial query for autocomplete", default: "faded" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/home", "GET",
+    "Public YouTube Music home feed — generic shelves (New Release Mix, Quick picks, Today's biggest hits). Not personalized (personal 'For You' needs a login).",
+    [],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/explore", "GET",
+    "Explore hub including the Trending shelf and genre hubs.",
+    [],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/charts", "GET",
+    "YouTube Music charts — video charts and ranked top artists with country selector (global + per-country).",
+    [],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/new-releases", "GET",
+    "Newly released albums, singles, EPs, and music videos on YouTube Music.",
+    [],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/moods", "GET",
+    "List of moods & genres (36 categories). Also persists the mood-name → params map to data/ytmusic-moods.json so /moods/:id can resolve human names.",
+    [],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/moods/:id", "GET",
+    "One mood / genre page with playlists. :id is a mood name from /api/v2/music/moods (e.g. 'chill') or the raw params value from the mood button.",
+    [{ name: "id", type: "string", required: true, description: "Mood name (e.g. 'chill', 'pop', 'hip-hop') or raw params", default: "chill" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.NOT_FOUND, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/artist/:id", "GET",
+    "Artist page — albums, singles, videos, playlists, similar artists, and top songs.",
+    [{ name: "id", type: "string", required: true, description: "Artist channel ID (UC...)", default: "UCaXJEi-wOOVe2eZZHzyz4mQ" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.NOT_FOUND, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/album/:id", "GET",
+    "Album page with full track list, artist, year, and related shelves.",
+    [{ name: "id", type: "string", required: true, description: "Album release ID (MPRE...)", default: "MPREb_cyexNCF0bf7" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.NOT_FOUND, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/playlist/:id", "GET",
+    "Public playlist contents — up to 100 tracks in one call, with title, artist, duration, thumbnail, videoId.",
+    [{ name: "id", type: "string", required: true, description: "Playlist ID (PL... or VL...)", default: "PLDIoUOhQQPlWc-Kd6TCjTRIl0Z6fSQV0X" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.NOT_FOUND, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/next", "GET",
+    "What's next — queue / up-next for the track now playing. Three modes: videoId only (song), videoId + RDAMVM playlistId (radio, 25-50 items), videoId + PL... playlistId (playlist queue, 50 items).",
+    [
+      { name: "videoId", type: "string", required: true, description: "YouTube video ID (11 chars)", default: "60ItHLz5WEA" },
+      { name: "playlistId", type: "string", required: false, description: "Optional playlist ID for radio/playlist mode", default: "RDAMVM60ItHLz5WEA" }
+    ],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/lyrics/:id", "GET",
+    "Full lyrics words for a track (no timing). Uses the YouTube Music Lyrics tab (browseId MPLYt_<id>, not MPLYt_<videoId>). Returns lyrics text, line array, line_count, and track title/artist from the queue.",
+    [{ name: "id", type: "string", required: true, description: "YouTube video ID (11 chars)", default: "60ItHLz5WEA" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.NOT_FOUND, SC.BAD_GATEWAY], 60
+  ),
+  createEndpoint(
+    "/api/v2/music/stream/:videoId", "GET",
+    "Resolve a stream URL for a track via the multi-provider download chain (ytmp3/yt-dlp/cobalt/piped/invidious/flvto/fabdl). Returns streamUrl, provider, quality, format, title, thumbnail. Stream URLs expire (1-6h) — re-resolve before playback.",
+    [
+      { name: "videoId", type: "string", required: true, description: "YouTube video ID (11 chars)", default: "60ItHLz5WEA" },
+      { name: "format", type: "string", required: false, description: "Output format: mp3 or mp4", default: "mp3", options: ["mp3", "mp4"] }
+    ],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "Provider Chain",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.BAD_GATEWAY], 20
+  ),
+  createEndpoint(
+    "/api/v2/music/player/:videoId", "GET",
+    "Combined player — tries InnerTube player first (honest playabilityStatus + audio URLs if available), then falls back to the provider chain. Returns source ('innertube' or 'provider-chain'), playability, audio_available, and stream URL.",
+    [{ name: "videoId", type: "string", required: true, description: "YouTube video ID (11 chars)", default: "60ItHLz5WEA" }],
+    "json", "media-downloader", "youtube-music", "v2",
+    "2026-12-20T20:15:00.000Z", "InnerTube + Provider Chain",
+    [SC.SUCCESS, SC.BAD_REQUEST, SC.BAD_GATEWAY], 20
+  ),
 ];
 
 
