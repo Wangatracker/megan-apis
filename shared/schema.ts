@@ -2962,6 +2962,7 @@ export const allEndpoints: ApiEndpoint[] = [
   ...youtubeEndpoints,
   ...socialMediaEndpoints,
   ...musicStreamingEndpoints,
+  ...youtubeMusicEndpoints,
   
   // Search
   ...webSearchEndpoints,
