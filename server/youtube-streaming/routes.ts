@@ -1,6 +1,6 @@
 // YouTube Music streaming API — V2.
-// Catalogue via InnerTube, streaming via megan-apis's provider chain.
-// Does NOT touch the existing YouTube search in lib/scraper.ts.
+// Includes search-fallback for /next when InnerTube returns 403,
+// and multi-source lyrics fallback when /next is blocked.
 
 import type { Request, Response } from "express";
 import { post, harvestVisitor } from "./innertube";
@@ -13,7 +13,7 @@ import {
   cacheGet, cacheSet, cacheSetLyrics,
   getMoodParams, setMoodParams, persistMoodParams,
 } from "./cache";
-import { getDownloadInfo, extractVideoId } from "../../lib/scraper";
+import { getDownloadInfo } from "../../lib/scraper";
 
 const PROVIDER = "Megan APIs v3.6.4 | Tracker Wanga | Megan Tech";
 const VERSION = "v2";
@@ -25,7 +25,49 @@ function fail(res: Response, error: string, code = 500) {
   return res.status(code).json({ status: false, provider: PROVIDER, version: VERSION, error });
 }
 
-// ─── catalogue helper ────────────────────────────────────────────────
+// ─── External lyrics fallback (no /next needed) ──────────────────────
+async function fetchFallbackLyrics(title: string, artist: string) {
+  // 1) LRCLIB — generous public API, no auth
+  try {
+    const q = new URLSearchParams();
+    if (title) q.set("track_name", title);
+    if (artist) q.set("artist_name", artist);
+    const r = await fetch(`https://lrclib.net/api/search?${q.toString()}`, {
+      headers: { "User-Agent": "MeganAPIs/3.7 (https://apis.megan.qzz.io)" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (r.ok) {
+      const arr: any[] = await r.json();
+      const best = Array.isArray(arr) ? arr.find((x) => x?.plainLyrics || x?.syncedLyrics) : null;
+      if (best) {
+        return {
+          lyrics: best.plainLyrics || (best.syncedLyrics || "").replace(/\[.*?\]\s*/g, ""),
+          source: "lrclib",
+          title: best.trackName || title,
+          artist: best.artistName || artist,
+        };
+      }
+    }
+  } catch {}
+
+  // 2) lyrics.ovh — simple artist/title endpoint
+  try {
+    const r = await fetch(
+      `https://api.lyrics.ovh/v1/${encodeURIComponent(artist || "unknown")}/${encodeURIComponent(title || "unknown")}`,
+      { signal: AbortSignal.timeout(8000) },
+    );
+    if (r.ok) {
+      const j: any = await r.json();
+      if (j?.lyrics) {
+        return { lyrics: j.lyrics, source: "lyrics.ovh", title, artist };
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
+// ─── Catalogue browse helper ─────────────────────────────────────────
 async function browsePage(browseId: string, params?: string): Promise<any> {
   const key = `browse:${browseId}:${params || ""}`;
   const hit = cacheGet(key);
@@ -40,7 +82,7 @@ async function browsePage(browseId: string, params?: string): Promise<any> {
   return data;
 }
 
-// ─── search ──────────────────────────────────────────────────────────
+// ─── Search ──────────────────────────────────────────────────────────
 async function searchHandler(req: Request, res: Response) {
   const q = ((req.query.q as string) || "").trim();
   if (!q) return fail(res, "Parameter 'q' required", 400);
@@ -67,7 +109,7 @@ async function searchHandler(req: Request, res: Response) {
   }
 }
 
-// ─── suggestions ─────────────────────────────────────────────────────
+// ─── Suggestions ─────────────────────────────────────────────────────
 async function suggestionsHandler(req: Request, res: Response) {
   const q = ((req.query.q as string) || "").trim();
   if (!q) return fail(res, "Parameter 'q' required", 400);
@@ -87,7 +129,7 @@ async function suggestionsHandler(req: Request, res: Response) {
   }
 }
 
-// ─── generic browse pages ────────────────────────────────────────────
+// ─── Browse pages ────────────────────────────────────────────────────
 function makeBrowseHandler(browseId: string, cacheKey: string) {
   return async (_req: Request, res: Response) => {
     const key = `page:${cacheKey}`;
@@ -105,7 +147,7 @@ function makeBrowseHandler(browseId: string, cacheKey: string) {
   };
 }
 
-// ─── artist / album / playlist ───────────────────────────────────────
+// ─── Artist / album / playlist ───────────────────────────────────────
 async function artistHandler(req: Request, res: Response) {
   const id = (req.params.id || "").trim();
   if (!id) return fail(res, "Missing artist id", 400);
@@ -172,7 +214,7 @@ async function playlistHandler(req: Request, res: Response) {
   } catch (e: any) { return fail(res, e.message, 502); }
 }
 
-// ─── moods ───────────────────────────────────────────────────────────
+// ─── Moods ───────────────────────────────────────────────────────────
 async function moodsListHandler(_req: Request, res: Response) {
   const key = "moods:list";
   const hit = cacheGet(key);
@@ -208,69 +250,169 @@ async function moodPageHandler(req: Request, res: Response) {
   } catch (e: any) { return fail(res, e.message, 502); }
 }
 
-// ─── queue / next ────────────────────────────────────────────────────
+// ─── Next / queue — with search fallback when InnerTube /next returns 403 ─
 async function nextHandler(req: Request, res: Response) {
   const videoId = ((req.query.videoId as string) || "").trim();
   const playlistId = ((req.query.playlistId as string) || "").trim();
   if (!videoId) return fail(res, "Parameter 'videoId' required", 400);
+
   const key = `next:${videoId}:${playlistId}`;
   const hit = cacheGet(key);
   if (hit) return ok(res, hit);
+
+  // ─── Try primary /next first ───────────────────────────────────
   try {
     const body: any = { videoId };
     if (playlistId) body.playlistId = playlistId;
     const { status, data } = await post("/next", body, "WEB_REMIX");
-    if (status !== 200 || data?.error) {
-      return fail(res, `YouTube next failed: ${data?.error?.message || "HTTP " + status}`, 502);
+    if (status === 200 && !data?.error) {
+      const { items, current, autoplay } = parseQueue(data);
+      const mode = !playlistId ? "song" : playlistId.startsWith("RDAMVM") ? "radio" : "playlist";
+      const out = {
+        videoId, playlistId: playlistId || "", mode, autoplay,
+        count: items.length, current, queue: items, source: "innertube",
+      };
+      cacheSet(key, out);
+      return ok(res, out);
     }
-    const { items, current, autoplay } = parseQueue(data);
-    const mode = !playlistId ? "song" : playlistId.startsWith("RDAMVM") ? "radio" : "playlist";
+  } catch (e: any) {
+    console.log(`[next] InnerTube /next failed (${e?.message}) — using search fallback`);
+  }
+
+  // ─── Fallback: /player to get title+artist, then /search ────────
+  try {
+    const playerRes = await post("/player", { videoId }, "ANDROID_MUSIC");
+    const details = playerRes?.data?.videoDetails || {};
+    const title: string = details.title || "";
+    const author: string = details.author || "";
+
+    // If we still have no title, fall back to oEmbed
+    let q = `${title} ${author}`.trim();
+    if (!q) {
+      try {
+        const oembed = await fetch(
+          `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`,
+        );
+        if (oembed.ok) {
+          const j: any = await oembed.json();
+          q = `${j.title || ""} ${j.author_name || ""}`.trim();
+        }
+      } catch {}
+    }
+    if (!q) q = videoId;
+
+    const searchRes = await post("/search", { query: q }, "WEB_REMIX");
+    const shelves = parseShelvesFromSections(tabSections(searchRes.data));
+    const items: any[] = [];
+    for (const s of shelves) {
+      for (const it of s.items || []) {
+        if (it?.videoId && it.videoId !== videoId) {
+          items.push({
+            videoId: it.videoId,
+            title: it.title || "Unknown",
+            artist: it.artists?.[0]?.name || "",
+            byline: it.artists?.[0]?.name || "",
+            duration: it.duration || "",
+            duration_seconds: it.duration_seconds || 0,
+            thumbnail: it.thumbnail || "",
+            playlistId: "",
+            index: items.length,
+          });
+        }
+        if (items.length >= 30) break;
+      }
+      if (items.length >= 30) break;
+    }
+
     const out = {
-      videoId, playlistId: playlistId || "", mode, autoplay,
-      count: items.length, current, queue: items,
+      videoId, playlistId: "", mode: "search-fallback",
+      autoplay: true, count: items.length,
+      current: { videoId, playlistId: "" },
+      queue: items, source: "search-fallback",
     };
     cacheSet(key, out);
     return ok(res, out);
-  } catch (e: any) { return fail(res, `YouTube next failed: ${e.message}`, 502); }
+  } catch (e: any) {
+    return fail(res, `Next failed: ${e.message}`, 502);
+  }
 }
 
-// ─── lyrics ──────────────────────────────────────────────────────────
+// ─── Lyrics — with LRCLIB / lyrics.ovh fallback when /next is 403 ────
 async function lyricsHandler(req: Request, res: Response) {
   const videoId = (req.params.id || "").trim();
   if (!videoId) return fail(res, "Missing track id", 400);
+  const titleQ = ((req.query.title as string) || "").trim();
+  const artistQ = ((req.query.artist as string) || "").trim();
+
   const key = `lyrics:${videoId}`;
   const hit = cacheGet(key);
   if (hit) return ok(res, hit);
+
+  // ─── Try InnerTube /next → /browse first (fast when it works) ───
   try {
     const { status, data } = await post("/next", { videoId }, "WEB_REMIX");
-    if (status !== 200 || data?.error) {
-      return fail(res, `YouTube next failed: ${data?.error?.message || "HTTP " + status}`, 502);
+    if (status === 200 && !data?.error) {
+      const browseId = lyricsBrowseIdOf(data);
+      if (browseId) {
+        const { status: bStatus, data: bData } = await post("/browse", { browseId }, "WEB_REMIX");
+        if (bStatus === 200 && !bData?.error) {
+          const page = parseLyricsPage(bData);
+          if (page) {
+            const lines = page.lyrics.split("\n");
+            const out: any = {
+              videoId, lyrics: page.lyrics, lines,
+              line_count: lines.filter((l) => l.trim()).length,
+              source: page.source || "innertube",
+            };
+            try {
+              const { items } = parseQueue(data);
+              const cur = (items || []).find((i: any) => i.videoId === videoId);
+              if (cur) { out.title = cur.title || ""; out.artist = cur.artist || ""; }
+            } catch {}
+            cacheSetLyrics(key, out);
+            return ok(res, out);
+          }
+        }
+      }
     }
-    const browseId = lyricsBrowseIdOf(data);
-    if (!browseId) return fail(res, "No lyrics for this track", 404);
-    const { status: bStatus, data: bData } = await post("/browse", { browseId }, "WEB_REMIX");
-    if (bStatus !== 200 || bData?.error) {
-      return fail(res, `YouTube lyrics page failed: ${bData?.error?.message || "HTTP " + bStatus}`, 502);
-    }
-    const page = parseLyricsPage(bData);
-    if (!page) return fail(res, "No lyrics for this track", 404);
-    const lines = page.lyrics.split("\n");
-    const out: any = {
-      videoId, lyrics: page.lyrics, lines,
-      line_count: lines.filter((l) => l.trim()).length,
-      source: page.source || "",
-    };
+  } catch (e: any) {
+    console.log(`[lyrics] InnerTube path failed (${e?.message}) — using external fallback`);
+  }
+
+  // ─── Fallback: external lyrics APIs (title+artist from query, or /player)
+  let title = titleQ;
+  let artist = artistQ;
+  if (!title || !artist) {
     try {
-      const { items } = parseQueue(data);
-      const cur = (items || []).find((i: any) => i.videoId === videoId);
-      if (cur) { out.title = cur.title || ""; out.artist = cur.artist || ""; }
-    } catch (_) {}
-    cacheSetLyrics(key, out);
-    return ok(res, out);
-  } catch (e: any) { return fail(res, `YouTube lyrics failed: ${e.message}`, 502); }
+      const playerRes = await post("/player", { videoId }, "ANDROID_MUSIC");
+      const details = playerRes?.data?.videoDetails || {};
+      title = title || details.title || "";
+      artist = artist || details.author || "";
+    } catch {}
+  }
+
+  if (title) {
+    const ext = await fetchFallbackLyrics(title, artist);
+    if (ext) {
+      const lines = ext.lyrics.split("\n");
+      const out = {
+        videoId,
+        lyrics: ext.lyrics,
+        lines,
+        line_count: lines.filter((l) => l.trim()).length,
+        source: ext.source,
+        title: ext.title,
+        artist: ext.artist,
+      };
+      cacheSetLyrics(key, out);
+      return ok(res, out);
+    }
+  }
+
+  return fail(res, "No lyrics available for this track", 404);
 }
 
-// ─── streaming: provider chain (megan-apis) ──────────────────────────
+// ─── Streaming (provider chain) ──────────────────────────────────────
 async function streamHandler(req: Request, res: Response) {
   const videoId = (req.params.videoId || "").trim();
   const format = ((req.query.format as string) || "mp3").toLowerCase();
@@ -297,14 +439,13 @@ async function streamHandler(req: Request, res: Response) {
   } catch (e: any) { return fail(res, `Stream failed: ${e.message}`, 502); }
 }
 
-// ─── combined player ─────────────────────────────────────────────────
+// ─── Combined player ─────────────────────────────────────────────────
 async function playerHandler(req: Request, res: Response) {
   const videoId = (req.params.videoId || "").trim();
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
     return fail(res, "Invalid video ID (expected 11 chars)", 400);
   }
   try {
-    // Try InnerTube first (works from residential IPs / logged-in sessions)
     let innerTubeStatus = "UNKNOWN";
     let innerTubeStreams: any[] = [];
     try {
@@ -322,7 +463,7 @@ async function playerHandler(req: Request, res: Response) {
           });
         }
       }
-    } catch (_) { /* ignore — fall through to provider chain */ }
+    } catch {}
 
     if (innerTubeStreams.length > 0) {
       return ok(res, {
@@ -335,7 +476,6 @@ async function playerHandler(req: Request, res: Response) {
       });
     }
 
-    // Fall back to megan-apis provider chain
     const info = await getDownloadInfo(`https://www.youtube.com/watch?v=${videoId}`, "mp3");
     if (info.success) {
       return ok(res, {
@@ -359,7 +499,7 @@ async function playerHandler(req: Request, res: Response) {
   } catch (e: any) { return fail(res, `Player failed: ${e.message}`, 502); }
 }
 
-// ─── health / info ───────────────────────────────────────────────────
+// ─── Health / info ───────────────────────────────────────────────────
 async function infoHandler(_req: Request, res: Response) {
   return ok(res, {
     name: "YouTube Music Streaming API",
@@ -377,16 +517,15 @@ async function infoHandler(_req: Request, res: Response) {
       album: "/api/v2/music/album/:id",
       playlist: "/api/v2/music/playlist/:id",
       next: "/api/v2/music/next?videoId=&playlistId=",
-      lyrics: "/api/v2/music/lyrics/:videoId",
+      lyrics: "/api/v2/music/lyrics/:videoId?title=&artist=",
       stream: "/api/v2/music/stream/:videoId?format=mp3|mp4",
       player: "/api/v2/music/player/:videoId",
     },
   });
 }
 
-// ─── registration ────────────────────────────────────────────────────
+// ─── Registration ────────────────────────────────────────────────────
 export function registerYouTubeStreamingRoutes(app: any): void {
-  // Harvest a visitor ID once on cold start (non-blocking)
   harvestVisitor().catch(() => {});
 
   app.get("/api/v2/music",           infoHandler);
@@ -406,9 +545,5 @@ export function registerYouTubeStreamingRoutes(app: any): void {
   app.get("/api/v2/music/stream/:videoId", streamHandler);
   app.get("/api/v2/music/player/:videoId", playerHandler);
 
-  console.log("✅ YouTube Streaming V2 Routes Registered:");
-  console.log("  /api/v2/music");
-  console.log("  /api/v2/music/{search,suggestions,home,explore,charts,new-releases}");
-  console.log("  /api/v2/music/{moods,moods/:id,artist/:id,album/:id,playlist/:id}");
-  console.log("  /api/v2/music/{next,lyrics/:id,stream/:videoId,player/:videoId}");
+  console.log("✅ YouTube Streaming V2 Routes Registered (with fallbacks)");
 }
