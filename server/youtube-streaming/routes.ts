@@ -27,26 +27,34 @@ function fail(res: Response, error: string, code = 500) {
 
 // ─── External lyrics fallback (no /next needed) ──────────────────────
 async function fetchFallbackLyrics(title: string, artist: string) {
-  // 1) LRCLIB — generous public API, no auth
+  // 1) LRCLIB — with artist if available, then fall back to title-only
   try {
-    const q = new URLSearchParams();
-    if (title) q.set("track_name", title);
-    if (artist) q.set("artist_name", artist);
-    const r = await fetch(`https://lrclib.net/api/search?${q.toString()}`, {
-      headers: { "User-Agent": "MeganAPIs/3.7 (https://apis.megan.qzz.io)" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (r.ok) {
+    const tryLrclib = async (params: Record<string, string>) => {
+      const q = new URLSearchParams(params);
+      const r = await fetch(`https://lrclib.net/api/search?${q.toString()}`, {
+        headers: { "User-Agent": "MeganAPIs/3.7 (https://apis.megan.qzz.io)" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) return null;
       const arr: any[] = await r.json();
-      const best = Array.isArray(arr) ? arr.find((x) => x?.plainLyrics || x?.syncedLyrics) : null;
-      if (best) {
-        return {
-          lyrics: best.plainLyrics || (best.syncedLyrics || "").replace(/\[.*?\]\s*/g, ""),
-          source: "lrclib",
-          title: best.trackName || title,
-          artist: best.artistName || artist,
-        };
-      }
+      return Array.isArray(arr) ? arr.find((x) => x?.plainLyrics || x?.syncedLyrics) : null;
+    };
+
+    // Try with both title + artist first
+    let best: any = null;
+    if (title && artist) best = await tryLrclib({ track_name: title, artist_name: artist });
+    // If nothing, try title-only
+    if (!best && title) best = await tryLrclib({ track_name: title });
+    // Last attempt: title + "lyrics" keyword in case the track is indexed differently
+    if (!best && title) best = await tryLrclib({ track_name: `${title} lyrics` });
+
+    if (best) {
+      return {
+        lyrics: best.plainLyrics || (best.syncedLyrics || "").replace(/\[.*?\]\s*/g, ""),
+        source: "lrclib",
+        title: best.trackName || title,
+        artist: best.artistName || artist,
+      };
     }
   } catch {}
 
@@ -343,8 +351,13 @@ async function lyricsHandler(req: Request, res: Response) {
   if (!videoId) return fail(res, "Missing track id", 400);
   const titleQ = ((req.query.title as string) || "").trim();
   let artistQ = ((req.query.artist as string) || "").trim();
-  // Treat "Unknown" / "unknown" as empty — LRCLIB can't match it
-  if (artistQ.toLowerCase() === "unknown") artistQ = "";
+  // Strip common type words that aren't artist names
+  const stripWords = new Set([
+    "unknown", "video", "song", "album", "single", "ep", "playlist",
+    "artist", "mix", "track", "audio", "official", "lyric", "lyrics",
+    "",
+  ]);
+  if (stripWords.has(artistQ.toLowerCase())) artistQ = "";
 
   const key = `lyrics:${videoId}`;
   const hit = cacheGet(key);
