@@ -342,7 +342,9 @@ async function lyricsHandler(req: Request, res: Response) {
   const videoId = (req.params.id || "").trim();
   if (!videoId) return fail(res, "Missing track id", 400);
   const titleQ = ((req.query.title as string) || "").trim();
-  const artistQ = ((req.query.artist as string) || "").trim();
+  let artistQ = ((req.query.artist as string) || "").trim();
+  // Treat "Unknown" / "unknown" as empty — LRCLIB can't match it
+  if (artistQ.toLowerCase() === "unknown") artistQ = "";
 
   const key = `lyrics:${videoId}`;
   const hit = cacheGet(key);
