@@ -58,46 +58,47 @@ async function tryLrclib(title: string, artist: string) {
 }
 
 async function tryUnison(videoId: string, title: string, artist: string) {
-  // Unison accepts lookups by videoId when available, else by title+artist.
+  // Unison's real endpoint is /lyrics (not /api/lookup).
+  // Accepts: v=<videoId>, or song=<title>&artist=<artist>
   try {
     const q = new URLSearchParams();
-    if (videoId) q.set("videoId", videoId);
-    if (title) q.set("song", title);
-    if (artist) q.set("artist", artist);
-    const r = await fetch(`https://unison.betterlyrics.org/api/lookup?${q.toString()}`, {
+    if (videoId) q.set("v", videoId);
+    else if (title && artist) { q.set("song", title); q.set("artist", artist); }
+    else return null;
+
+    const r = await fetch(`https://unison.betterlyrics.org/lyrics?${q.toString()}`, {
       headers: { "User-Agent": "MeganAPIs/3.7 (https://apis.megan.qzz.io)" },
       signal: AbortSignal.timeout(6000),
     });
     if (!r.ok) return null;
     const j: any = await r.json();
     if (!j?.success || !j?.data?.lyrics) return null;
+
     let text: string = j.data.lyrics;
-    // If format is LRC or TTML, strip timestamps to plain text
-    if (j.data.format === "lrc") {
+    const fmt = j.data.format || "plain";
+
+    // Convert LRC/TTML to plain text
+    if (fmt === "lrc") {
       text = text.replace(/\[\d{2}:\d{2}(?:\.\d{2,3})?\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
-    } else if (j.data.format === "ttml") {
-      // Basic TTML: strip tags, keep text content between <p> ... </p>
+    } else if (fmt === "ttml") {
+      // TTML: extract text from <p>...</p> or <span>...</span>
       text = text.replace(/<[^>]+>/g, "").replace(/\s{2,}/g, " ").trim();
     }
     if (!text || text.length < 20) return null;
-    return {
-      lyrics: text,
-      source: "unison",
-      title,
-      artist,
-    };
+    return { lyrics: text, source: "unison", title, artist };
   } catch {}
   return null;
 }
 
 async function tryGenius(title: string, artist: string) {
-  // Genius internal JSON API — public, no auth, browser UA required.
-  // Step 1: search → song hit with id. Step 2: /api/songs/<id> → lyrics.
+  // Genius JSON API returns metadata (url, id) but NOT lyrics.
+  // Lyrics must be scraped from the song page HTML: <div data-lyrics-container="true">
   try {
     const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
     const query = `${title} ${artist}`.trim();
     if (!query) return null;
 
+    // Step 1: search → find song hit with URL
     const searchRes = await fetch(
       `https://genius.com/api/search/multi?per_page=5&q=${encodeURIComponent(query)}`,
       { headers: { "User-Agent": UA, "Accept": "application/json" }, signal: AbortSignal.timeout(8000) },
@@ -112,27 +113,70 @@ async function tryGenius(title: string, artist: string) {
         break;
       }
     }
-    if (!songHit?.id) return null;
+    if (!songHit?.url) return null;
 
-    const songRes = await fetch(`https://genius.com/api/songs/${songHit.id}`, {
-      headers: { "User-Agent": UA, "Accept": "application/json" },
-      signal: AbortSignal.timeout(8000),
+    // Step 2: fetch song page HTML and extract lyrics divs
+    const pageRes = await fetch(songHit.url, {
+      headers: {
+        "User-Agent": UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(10000),
     });
-    if (!songRes.ok) return null;
-    const songJson: any = await songRes.json();
-    // Genius song object sometimes has `lyrics` directly; else use `description`
-    const lyrics: string = songJson?.response?.song?.lyrics
-      || songJson?.response?.song?.description?.plain
-      || "";
+    if (!pageRes.ok) return null;
+    const html = await pageRes.text();
+
+    // Extract all <div data-lyrics-container="true">...</div> blocks
+    // Genius splits lyrics into multiple containers (verses/chorus)
+    const parts: string[] = [];
+    const marker = 'data-lyrics-container="true"';
+    let searchFrom = 0;
+    while (true) {
+      const idx = html.indexOf(marker, searchFrom);
+      if (idx === -1) break;
+      // Find the opening <div> tag before marker
+      const tagStart = html.lastIndexOf("<div", idx);
+      if (tagStart === -1) break;
+      // Walk forward tracking div depth to find matching </div>
+      let depth = 0;
+      let pos = tagStart;
+      let endPos = -1;
+      while (pos < html.length) {
+        if (html.startsWith("<div", pos)) { depth++; pos += 4; }
+        else if (html.startsWith("</div>", pos)) {
+          depth--;
+          pos += 6;
+          if (depth === 0) { endPos = pos; break; }
+        } else { pos++; }
+      }
+      if (endPos === -1) break;
+      parts.push(html.slice(tagStart, endPos));
+      searchFrom = idx + marker.length;
+    }
+
+    if (!parts.length) return null;
+
+    // Convert HTML to plain text
+    let lyrics = parts.join("\n")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&#x27;/g, "'")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
     if (!lyrics || lyrics.length < 20) return null;
-    // Strip HTML if present
-    const cleaned = lyrics.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
-    if (!cleaned) return null;
+
     return {
-      lyrics: cleaned,
+      lyrics,
       source: "genius",
-      title: songJson?.response?.song?.title || title,
-      artist: songJson?.response?.song?.primary_artist?.name || artist,
+      title: songHit.title || title,
+      artist: songHit.primary_artist?.name || artist,
     };
   } catch {}
   return null;
