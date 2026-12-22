@@ -26,10 +26,12 @@ function fail(res: Response, error: string, code = 500) {
 }
 
 // ─── External lyrics fallback (no /next needed) ──────────────────────
-async function fetchFallbackLyrics(title: string, artist: string) {
-  // 1) LRCLIB — with artist if available, then fall back to title-only
+// Chain: LRCLIB → Unison → Genius internal API → lyrics.ovh
+// All keyless. Returns { lyrics, source, title, artist } or null.
+
+async function tryLrclib(title: string, artist: string) {
   try {
-    const tryLrclib = async (params: Record<string, string>) => {
+    const tryParams = async (params: Record<string, string>) => {
       const q = new URLSearchParams(params);
       const r = await fetch(`https://lrclib.net/api/search?${q.toString()}`, {
         headers: { "User-Agent": "MeganAPIs/3.7 (https://apis.megan.qzz.io)" },
@@ -39,15 +41,10 @@ async function fetchFallbackLyrics(title: string, artist: string) {
       const arr: any[] = await r.json();
       return Array.isArray(arr) ? arr.find((x) => x?.plainLyrics || x?.syncedLyrics) : null;
     };
-
-    // Try with both title + artist first
     let best: any = null;
-    if (title && artist) best = await tryLrclib({ track_name: title, artist_name: artist });
-    // If nothing, try title-only
-    if (!best && title) best = await tryLrclib({ track_name: title });
-    // Last attempt: title + "lyrics" keyword in case the track is indexed differently
-    if (!best && title) best = await tryLrclib({ track_name: `${title} lyrics` });
-
+    if (title && artist) best = await tryParams({ track_name: title, artist_name: artist });
+    if (!best && title) best = await tryParams({ track_name: title });
+    if (!best && title) best = await tryParams({ track_name: `${title} lyrics` });
     if (best) {
       return {
         lyrics: best.plainLyrics || (best.syncedLyrics || "").replace(/\[.*?\]\s*/g, ""),
@@ -57,20 +54,122 @@ async function fetchFallbackLyrics(title: string, artist: string) {
       };
     }
   } catch {}
+  return null;
+}
 
-  // 2) lyrics.ovh — simple artist/title endpoint
+async function tryUnison(videoId: string, title: string, artist: string) {
+  // Unison accepts lookups by videoId when available, else by title+artist.
   try {
-    const r = await fetch(
-      `https://api.lyrics.ovh/v1/${encodeURIComponent(artist || "unknown")}/${encodeURIComponent(title || "unknown")}`,
-      { signal: AbortSignal.timeout(8000) },
+    const q = new URLSearchParams();
+    if (videoId) q.set("videoId", videoId);
+    if (title) q.set("song", title);
+    if (artist) q.set("artist", artist);
+    const r = await fetch(`https://unison.betterlyrics.org/api/lookup?${q.toString()}`, {
+      headers: { "User-Agent": "MeganAPIs/3.7 (https://apis.megan.qzz.io)" },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!r.ok) return null;
+    const j: any = await r.json();
+    if (!j?.success || !j?.data?.lyrics) return null;
+    let text: string = j.data.lyrics;
+    // If format is LRC or TTML, strip timestamps to plain text
+    if (j.data.format === "lrc") {
+      text = text.replace(/\[\d{2}:\d{2}(?:\.\d{2,3})?\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+    } else if (j.data.format === "ttml") {
+      // Basic TTML: strip tags, keep text content between <p> ... </p>
+      text = text.replace(/<[^>]+>/g, "").replace(/\s{2,}/g, " ").trim();
+    }
+    if (!text || text.length < 20) return null;
+    return {
+      lyrics: text,
+      source: "unison",
+      title,
+      artist,
+    };
+  } catch {}
+  return null;
+}
+
+async function tryGenius(title: string, artist: string) {
+  // Genius internal JSON API — public, no auth, browser UA required.
+  // Step 1: search → song hit with id. Step 2: /api/songs/<id> → lyrics.
+  try {
+    const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    const query = `${title} ${artist}`.trim();
+    if (!query) return null;
+
+    const searchRes = await fetch(
+      `https://genius.com/api/search/multi?per_page=5&q=${encodeURIComponent(query)}`,
+      { headers: { "User-Agent": UA, "Accept": "application/json" }, signal: AbortSignal.timeout(8000) },
     );
-    if (r.ok) {
-      const j: any = await r.json();
-      if (j?.lyrics) {
-        return { lyrics: j.lyrics, source: "lyrics.ovh", title, artist };
+    if (!searchRes.ok) return null;
+    const searchJson: any = await searchRes.json();
+    const sections: any[] = searchJson?.response?.sections || [];
+    let songHit: any = null;
+    for (const section of sections) {
+      if (section?.type === "song" && section?.hits?.length) {
+        songHit = section.hits[0]?.result;
+        break;
       }
     }
+    if (!songHit?.id) return null;
+
+    const songRes = await fetch(`https://genius.com/api/songs/${songHit.id}`, {
+      headers: { "User-Agent": UA, "Accept": "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!songRes.ok) return null;
+    const songJson: any = await songRes.json();
+    // Genius song object sometimes has `lyrics` directly; else use `description`
+    const lyrics: string = songJson?.response?.song?.lyrics
+      || songJson?.response?.song?.description?.plain
+      || "";
+    if (!lyrics || lyrics.length < 20) return null;
+    // Strip HTML if present
+    const cleaned = lyrics.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim();
+    if (!cleaned) return null;
+    return {
+      lyrics: cleaned,
+      source: "genius",
+      title: songJson?.response?.song?.title || title,
+      artist: songJson?.response?.song?.primary_artist?.name || artist,
+    };
   } catch {}
+  return null;
+}
+
+async function tryLyricsOvh(title: string, artist: string) {
+  try {
+    if (!artist) return null; // lyrics.ovh needs both
+    const r = await fetch(
+      `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`,
+      { signal: AbortSignal.timeout(8000) },
+    );
+    if (!r.ok) return null;
+    const j: any = await r.json();
+    if (j?.lyrics && j.lyrics.length > 20) {
+      return { lyrics: j.lyrics, source: "lyrics.ovh", title, artist };
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchFallbackLyrics(title: string, artist: string, videoId?: string) {
+  // 1) LRCLIB (most reliable for mainstream music)
+  let r = await tryLrclib(title, artist);
+  if (r) return r;
+
+  // 2) Unison (keyless, can use videoId directly)
+  r = await tryUnison(videoId || "", title, artist);
+  if (r) return r;
+
+  // 3) Genius internal API (huge database, no auth)
+  r = await tryGenius(title, artist);
+  if (r) return r;
+
+  // 4) lyrics.ovh (simple artist/title endpoint)
+  r = await tryLyricsOvh(title, artist);
+  if (r) return r;
 
   return null;
 }
@@ -355,7 +454,7 @@ async function lyricsHandler(req: Request, res: Response) {
   const stripWords = new Set([
     "unknown", "video", "song", "album", "single", "ep", "playlist",
     "artist", "mix", "track", "audio", "official", "lyric", "lyrics",
-    "",
+    "music", "vevo", "topic", "channel", "",
   ]);
   if (stripWords.has(artistQ.toLowerCase())) artistQ = "";
 
@@ -407,7 +506,7 @@ async function lyricsHandler(req: Request, res: Response) {
   }
 
   if (title) {
-    const ext = await fetchFallbackLyrics(title, artist);
+    const ext = await fetchFallbackLyrics(title, artist, videoId);
     if (ext) {
       const lines = ext.lyrics.split("\n");
       const out = {
