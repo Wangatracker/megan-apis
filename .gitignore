@@ -8,3 +8,5 @@ yt-dlp
 *.zip
 *.apk
 worker/.wrangler/
+instagram_cookies.txt
+instagram_cookies.json
