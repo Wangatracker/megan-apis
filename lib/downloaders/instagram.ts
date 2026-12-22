@@ -53,15 +53,24 @@ async function getCobaltInstances(): Promise<string[]> {
 // ─── Cookies for yt-dlp ──────────────────────────────────────────────────────
 
 const COOKIES_PATHS = [
+  process.env.INSTAGRAM_COOKIES_PATH,
+  "/etc/secrets/instagram_cookies.txt",           // Render Secret File mount
+  path.join(process.cwd(), "instagram_cookies.txt"),
   path.join(process.cwd(), "cookies.txt"),
+  "/var/www/megan-apis/instagram_cookies.txt",
   "/var/www/megan-apis/cookies.txt",
+  path.join(process.env.HOME || "", "instagram_cookies.txt"),
   path.join(process.env.HOME || "", "cookies.txt"),
-];
+].filter(Boolean) as string[];
 
 function getInstagramCookiesArg(): string {
   for (const p of COOKIES_PATHS) {
-    if (existsSync(p)) return `--cookies '${p}'`;
+    if (p && existsSync(p)) {
+      console.log(`[instagram] using cookies: ${p}`);
+      return `--cookies '${p}'`;
+    }
   }
+  console.log("[instagram] no cookies file found — yt-dlp will run without cookies");
   return "";
 }
 
@@ -191,15 +200,19 @@ async function tryCobaltInstagram(url: string): Promise<InstagramResult> {
 
 async function tryYtdlpInstagram(url: string): Promise<InstagramResult> {
   const cookies = getInstagramCookiesArg();
-  try {
-    const safeUrl = url.replace(/'/g, "'\\''");
-    const ytdlpBin = existsSync("./yt-dlp") ? "./yt-dlp" : "yt-dlp";
-    const cmd = `${ytdlpBin} ${cookies} --no-warnings --dump-json --no-playlist -f "bv*+ba/b" '${safeUrl}'`;
-    const { stdout } = await execAsync(cmd, {
-      timeout: 30000,
-      maxBuffer: 5 * 1024 * 1024,
-    });
+  const ytdlpBin = existsSync("./yt-dlp") ? "./yt-dlp" : "yt-dlp";
+  const safeUrl = url.replace(/'/g, "'\\''");
 
+  // Single pre-merged format — no ffmpeg needed
+  const formatArg = "b[ext=mp4]/b[ext=webm]/b";
+
+  const runYtdlp = async (withCookies: boolean) => {
+    const cookiePart = withCookies && cookies ? `${cookies} ` : "";
+    const cmd = `${ytdlpBin} ${cookiePart}--no-warnings --dump-json --no-playlist -f "${formatArg}" '${safeUrl}'`;
+    return execAsync(cmd, { timeout: 30000, maxBuffer: 5 * 1024 * 1024 });
+  };
+
+  const parseResult = (stdout: string): InstagramResult | null => {
     const lines = stdout.trim().split("\n").filter(Boolean);
     const mediaItems: InstagramMedia[] = [];
     let title = "";
@@ -210,15 +223,18 @@ async function tryYtdlpInstagram(url: string): Promise<InstagramResult> {
         const data = JSON.parse(line);
         title = title || data.title || data.description || "Instagram Media";
         username = username || data.uploader || data.channel || "";
-        // Prefer merged video+audio format, fall back to best single format
+
         const formats = data.formats || [];
-        const mergedFormat = formats.find((f: any) => f.acodec !== 'none' && f.vcodec !== 'none');
+        const mergedFormat = formats.find(
+          (f: any) => f.acodec && f.acodec !== "none" && f.vcodec && f.vcodec !== "none"
+        );
         const bestFormat = mergedFormat || formats[formats.length - 1];
         const mediaUrl = bestFormat?.url || data.url;
+
         if (mediaUrl) {
           const isVideo =
             (data.ext && data.ext !== "jpg" && data.ext !== "png") ||
-            data.vcodec !== "none";
+            (data.vcodec && data.vcodec !== "none");
           mediaItems.push({
             type: isVideo ? "video" : "image",
             url: mediaUrl,
@@ -228,8 +244,7 @@ async function tryYtdlpInstagram(url: string): Promise<InstagramResult> {
       } catch {}
     }
 
-    if (mediaItems.length === 0)
-      return { success: false, error: "yt-dlp returned no media" };
+    if (mediaItems.length === 0) return null;
 
     return {
       success: true,
@@ -239,9 +254,33 @@ async function tryYtdlpInstagram(url: string): Promise<InstagramResult> {
       username,
       media: mediaItems,
     };
+  };
+
+  // Attempt 1: without cookies (fast path — works for some public posts)
+  try {
+    const { stdout } = await runYtdlp(false);
+    const parsed = parseResult(stdout);
+    if (parsed) return parsed;
+  } catch (e: any) {
+    const msg = e.stderr?.toString() || e.message || "";
+    const needsCookies = /empty media|login|rate-limit|redirected|400|403|401/i.test(msg);
+    if (!cookies || !needsCookies) {
+      return { success: false, error: `yt-dlp: ${msg.substring(0, 200)}` };
+    }
+  }
+
+  // Attempt 2: with cookies
+  if (!cookies) {
+    return { success: false, error: "yt-dlp returned no media (no cookies available)" };
+  }
+  try {
+    const { stdout } = await runYtdlp(true);
+    const parsed = parseResult(stdout);
+    if (parsed) return parsed;
+    return { success: false, error: "yt-dlp returned no media (with cookies)" };
   } catch (e: any) {
     const msg = e.stderr?.toString() || e.message || "unknown error";
-    return { success: false, error: `yt-dlp: ${msg.substring(0, 200)}` };
+    return { success: false, error: `yt-dlp (with cookies): ${msg.substring(0, 200)}` };
   }
 }
 
