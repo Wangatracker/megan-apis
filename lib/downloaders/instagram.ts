@@ -2,6 +2,8 @@ import { promisify } from "util";
 import { exec } from "child_process";
 import { existsSync } from "fs";
 import * as path from "path";
+import * as os from "os";
+import { writeFileSync } from "fs";
 
 const execAsync = promisify(exec);
 
@@ -52,7 +54,30 @@ async function getCobaltInstances(): Promise<string[]> {
 
 // ─── Cookies for yt-dlp ──────────────────────────────────────────────────────
 
+
+// Decode INSTAGRAM_COOKIES_B64 → temp file (works around Render textarea tab-mangling)
+function materializeCookiesFromB64(): string | null {
+  const b64 = process.env.INSTAGRAM_COOKIES_B64;
+  if (!b64) return null;
+  try {
+    const tmpDir = path.join(os.tmpdir(), "megan-cookies");
+    if (!existsSync(tmpDir)) {
+      try { require("fs").mkdirSync(tmpDir, { recursive: true }); } catch {}
+    }
+    const outPath = path.join(tmpDir, "instagram_cookies.txt");
+    const content = Buffer.from(b64, "base64").toString("utf8");
+    writeFileSync(outPath, content, { mode: 0o600 });
+    return outPath;
+  } catch (e: any) {
+    console.warn("[instagram] failed to decode INSTAGRAM_COOKIES_B64:", e?.message);
+    return null;
+  }
+}
+
+const _materializedCookiePath = materializeCookiesFromB64();
+
 const COOKIES_PATHS = [
+  _materializedCookiePath,
   process.env.INSTAGRAM_COOKIES_PATH,
   "/etc/secrets/instagram_cookies.txt",           // Render Secret File mount
   path.join(process.cwd(), "instagram_cookies.txt"),
