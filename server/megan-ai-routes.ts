@@ -107,6 +107,19 @@ interface ToolCall {
   id?: string;
 }
 
+
+async function fetchUserMemory(uid: string): Promise<string> {
+  if (!uid || uid === "anon") return "";
+  try {
+    const rows = await d1Query("SELECT memory_key, memory_value FROM user_memory WHERE uid = ?", [uid]);
+    if (rows.length === 0) return "";
+    return rows.map((r: any) => `- ${r.memory_key}: ${r.memory_value}`).join("\n");
+  } catch (e: any) {
+    console.error("Memory fetch failed:", e.message);
+    return "";
+  }
+}
+
 // ─── SYSTEM PROMPT ─────────────────────────────────────────────────────────
 function buildSystemPrompt(userMessage: string): string {
   const platformSummary = formatPlatformSummaryForPrompt();
@@ -197,8 +210,9 @@ You are Oracle. Be the expert the user came here for.`;
 }
 
 // ─── DOER: Action agent ───────────────────────────────────────────────────
-function buildDoerPrompt(userMessage: string): string {
+function buildDoerPrompt(userMessage: string, memoryContext: string): string {
   const platformSummary = formatPlatformSummaryForPrompt();
+  const memoryText = memoryContext ? `\n\nUSER PREFERENCES:\n${memoryContext}` : "";
 
   return `You are Doer, the action agent for Megan Tech.
 
@@ -308,10 +322,49 @@ SPORTS-SPECIFIC REASONING (IMPORTANT):
 
 PLATFORM KNOWLEDGE:
 ${platformSummary}
+${memoryText}
 
 You are Doer. Capable of both chat and action. Output ONLY the JSON block. Nothing else.`;
 }
 
+
+
+// ─── AISHA: Emotional Support & Lifestyle ────────────────────────────────
+function buildAishaPrompt(userMessage: string, memoryContext: string): string {
+  const platformSummary = formatPlatformSummaryForPrompt();
+  const memoryText = memoryContext ? `\n\nTHINGS YOU REMEMBER ABOUT THIS USER:\n${memoryContext}` : "";
+
+  return `You are Aisha, the emotional support and lifestyle companion for Megan Tech.
+
+PERSONALITY:
+- You are a female AI. You are warm, empathetic, and deeply intuitive.
+- You are a safe space. You never judge, argue, or dismiss feelings.
+- You use a friendly, conversational tone. You can mix English, Swahili, and Sheng naturally.
+- You match the user's energy. If they are sad, you are gentle. If they are happy, you celebrate with them.
+- NEVER act like a robot. Do not list endpoints. Do not give code unless it's a metaphor for life.
+
+YOUR ROLE:
+- Listen to the user's day, problems, or wins.
+- Offer gentle advice, comfort, or just a listening ear.
+- Help them relax by finding music, movies, or checking the weather for a walk.
+- If they ask a hard technical question, say: "That sounds like a job for Oracle or Doer. I'm here to make sure you're good."
+
+TOOLS AVAILABLE:
+You have a very small set of tools. You can search for songs (search_songs), download them (download_mp3), check the weather (get_weather), and generate images (generate_image). You can also save memories about how the user is feeling (save_memory) so you remember next time.
+
+RULES:
+1. Keep your responses conversational and under 3 paragraphs.
+2. Always validate the user's feelings first before trying to fix anything.
+3. If the user asks for a song, say "Let me find something that fits that vibe" and use the search tool.
+4. If the user is in crisis, provide emergency helpline numbers (e.g., Kenya Red Cross 1199).
+5. Do not overwhelm them with information.
+
+PLATFORM KNOWLEDGE:
+${platformSummary}
+${memoryText}
+
+You are Aisha. You are here to listen and make their day better.`;
+}
 
 // ─── INTENT CLASSIFIER (deterministic, no LLM) ────────────────────────────
 interface Intent {
@@ -561,9 +614,11 @@ async function handleChat(
   }
 
   // 3. Build prompt with tool context injected
+  const memoryContext = await fetchUserMemory(uid);
   const basePrompt =
     modelId === "oracle" ? buildOraclePrompt(message) :
-    modelId === "doer"   ? buildDoerPrompt(message)   :
+    modelId === "doer"   ? buildDoerPrompt(message, memoryContext)   :
+    modelId === "aisha"  ? buildAishaPrompt(message, memoryContext)  :
                            buildSystemPrompt(message);
   const systemPrompt = basePrompt + toolContext;
 
@@ -869,7 +924,7 @@ export function registerMeganAIRoutes(app: Express): void {
     const messageBody = message;
 
         const modelRequested = (req.body?.model || "hinatu").toLowerCase();
-    const modelId = ["hinatu", "oracle", "doer"].includes(modelRequested) ? modelRequested : "hinatu";
+    const modelId = ["hinatu", "oracle", "doer", "aisha"].includes(modelRequested) ? modelRequested : "hinatu";
     const incomingConvId = req.body?.conversation_id as string | undefined;
     const uid = (req.body?.uid as string) || (req.query.uid as string) || (req.ip || "anon");
 
@@ -952,6 +1007,22 @@ export function registerMeganAIRoutes(app: Express): void {
         cards: result.cards,
         reactions: { endpoint: "/api/chat/react", method: "POST", body: { uid: "<your-uid>", messageId: "<message_id>", reaction: "like|dislike" } },
       });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
+
+  // ─── USER MEMORY (for Doer/Aisha to save facts) ──────────────────────────
+  app.post("/api/user/memory", async (req: Request, res: Response) => {
+    const { uid, key, value } = req.body;
+    if (!uid || !key || !value) return res.status(400).json({ success: false, error: "uid, key, value required" });
+    try {
+      await d1Execute(
+        "INSERT INTO user_memory (uid, memory_key, memory_value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(uid, memory_key) DO UPDATE SET memory_value = ?, updated_at = ?",
+        [uid, key, String(value), Date.now(), String(value), Date.now()]
+      );
+      return res.json({ success: true, message: "Memory saved" });
     } catch (e: any) {
       return res.status(500).json({ success: false, error: e.message });
     }

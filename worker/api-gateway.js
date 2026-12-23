@@ -1,6 +1,6 @@
 // ─── Megan APIs Gateway — API Routes Only ──────────────────────────────────
 
-const RENDER_URL = "https://vps.voltex.dpdns.org";
+const RENDER_URL = "https://megan-apis-backend.onrender.com";
 const PAGES_URL = "https://master.megan-apis-frontend.pages.dev";
 const AUTH_URL = "https://auth.megan.qzz.io";
 

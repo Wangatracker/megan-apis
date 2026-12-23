@@ -1,10 +1,1 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Error</title>
-</head>
-<body>
-<pre>Cannot GET /api/tools/web-to-zip</pre>
-</body>
-</html>
+{"api_info":{"api_name":"Megan APIs","api_id":"megan-apis-v3-mvru8cfb","version":"3.7.0","creator":"Tracker Wanga","tech":"Megan Tech","channel_url":"https://whatsapp.com/channel/0029Vb7FYNA8qIzs2P5dcE37"},"status":{"success":false,"code":500,"name":"Internal Server Error","meaning":"Something went wrong on our end","error":"Failed to scrape website"},"request":{"timestamp":"2026-10-28T08:13:47.111Z","category":"Tools & Utilities","category_id":"tools","endpoint":"/api/tools/web-to-zip","method":"GET","requested_ip":"154.159.237.191","response_time_ms":2},"data":{"details":"(0 , h6.default) is not a function"}}
