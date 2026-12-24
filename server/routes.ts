@@ -1907,5 +1907,92 @@ app.get("/api/scrape/cookies", async (req, res) => { try { const url = req.query
   registerSocialRoutes(app);
   registerMediaRoutes(app);
   registerSportsRoutes(app);
+  // Add to server/routes.ts — temporary test endpoint
+app.get('/api/debug/pithos-bootstrap', async (_req, res) => {
+  try {
+    const { createHash, createHmac, randomBytes } = await import('crypto');
+    const MOBILE_SECRET = '76iRl07s0xSN9jqmEWAt79EBJZulIQIsV64FZr2O';
+    const TOKEN_HOST = 'https://apig.inmoviebox.com';
+    const TOKEN_PATH = '/wefeed-mobile-bff/tab/ranking-list';
+    const MOBILE_UA = 'com.community.mbox.in/50020130 (Linux; U; Android 14; en_US; Pixel 8; Build/UD1A.230803.041; Cronet/145.0.7582.0)';
+    const PACKAGE = { package_name: 'com.community.mbox.in', version_name: '4.0.03.0920.03', version_code: 50020130 };
+
+    const md5Hex = (v: string) => createHash('md5').update(v).digest('hex');
+    const hmacMd5B64 = (key: Buffer, msg: string) => {
+      const k = key.length > 64 ? createHash('md5').update(key).digest() : key;
+      const data = Buffer.from(msg);
+      const inner = Buffer.alloc(64 + data.length);
+      const outer = Buffer.alloc(64 + 16);
+      for (let i = 0; i < 64; i++) {
+        const b = i < k.length ? k[i] : 0;
+        inner[i] = b ^ 0x36;
+        outer[i] = b ^ 0x5c;
+      }
+      data.copy(inner, 64);
+      const h1 = createHash('md5').update(inner).digest();
+      h1.copy(outer, 64);
+      return createHash('md5').update(outer).digest('base64');
+    };
+    const canonical = (method: string, accept: string, contentType: string, path: string, pairs: [string, string][], body: string | null, ts: number) => {
+      const sorted = [...pairs].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const query = sorted.map(([k, v]) => `${k}=${v}`).join('&');
+      const bodyBytes = body === null ? null : Buffer.from(body, 'utf-8');
+      return [
+        method.toUpperCase(), accept, contentType,
+        bodyBytes ? String(bodyBytes.length) : '',
+        String(ts),
+        bodyBytes ? md5Hex(bodyBytes.subarray(0, 102400)) : '',
+        query ? `${path}?${query}` : path,
+      ].join('\n');
+    };
+
+    const ts = Date.now();
+    const accept = 'application/json';
+    const contentType = 'application/json';
+    const pairs: [string, string][] = [
+      ['tabId', '0'], ['categoryType', '4516404531735022304'], ['page', '1'], ['perPage', '1'],
+    ];
+    const SECRET_KEY = Buffer.from(MOBILE_SECRET, 'base64');
+    const sig = `${ts}|2|${hmacMd5B64(SECRET_KEY, canonical('GET', accept, contentType, TOKEN_PATH, pairs, null, ts))}`;
+    const deviceId = randomBytes(16).toString('hex');
+    const info = { ...PACKAGE, os: 'android', os_version: '14', device_id: deviceId, install_store: 'official', brand: 'google', model: 'Pixel 8', system_language: 'en', net: 'NETWORK_WIFI', region: 'NG', timezone: 'Africa/Lagos', sp_code: '' };
+    const query = pairs.map(([k, v]) => `${k}=${v}`).join('&');
+    const url = `${TOKEN_HOST}${TOKEN_PATH}?${query}`;
+
+    const t0 = Date.now();
+    const resp = await fetch(url, {
+      headers: {
+        'Accept': accept,
+        'Content-Type': contentType,
+        'User-Agent': MOBILE_UA,
+        'x-client-token': `${ts},${md5Hex(String(ts).split('').reverse().join(''))}`,
+        'x-tr-signature': sig,
+        'x-client-info': JSON.stringify(info),
+        'x-client-status': '0',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    const elapsed = Date.now() - t0;
+    const xUser = resp.headers.get('x-user');
+    const body = await resp.text();
+    return res.json({
+      ok: true,
+      status: resp.status,
+      elapsed_ms: elapsed,
+      x_user: xUser,
+      token_preview: xUser ? JSON.parse(xUser).token?.slice(0, 40) : null,
+      body_preview: body.slice(0, 400),
+      note: 'If status 200 + x_user has token → Pithos bootstrap works from Altare. Port to Node is viable.',
+    });
+  } catch (e: any) {
+    return res.json({
+      ok: false,
+      error: e.message,
+      cause: e.cause?.code || e.cause?.message || null,
+      note: 'Network error — Altare IP may also be blocked, or TLS fingerprint rejected.',
+    });
+  }
+});
+
   return httpServer;
 }
