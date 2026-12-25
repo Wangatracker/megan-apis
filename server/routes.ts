@@ -45,6 +45,7 @@ import { registerRequestRoutes } from "./request-routes";
 import { registerMoviesRoutes } from "./movies-routes";
 import { registerYouTubeAudioRoutes } from "./youtube-audio-routes";
 import { registerYouTubeStreamingRoutes } from "./youtube-streaming";
+import { registerTunzyRoutes } from "./tunzy-routes";
 import { registerDebugYtdlpRoutes } from "./debug-ytdlp-routes";
 import { downloadTikTok } from "../lib/downloaders/tiktok";
 import { downloadSnapchat } from "../lib/downloaders/snapchat";
@@ -180,6 +181,7 @@ export async function registerRoutes(
   registerMoviesRoutes(app);
   registerYouTubeAudioRoutes(app);
   registerYouTubeStreamingRoutes(app);
+  registerTunzyRoutes(app);
   registerDebugYtdlpRoutes(app);
   registerApiKeyRoutes(app);
 

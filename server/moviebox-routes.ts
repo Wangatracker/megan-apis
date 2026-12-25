@@ -443,3 +443,5 @@ export function registerMovieboxRoutes(app: Express): void {
   });
 
   
+  console.log("✅ Moviebox Routes Registered:");
+}
