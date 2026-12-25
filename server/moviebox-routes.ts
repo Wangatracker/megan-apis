@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from "express";
 import axios from "axios";
+import { searchTunzy, getDetailTunzy, getSourcesTunzy } from "./tunzy-moviebox";
 
 // ============================================
 // MOVIEBOX STREAMING ROUTES
@@ -268,56 +269,77 @@ export function registerMovieboxRoutes(app: Express): void {
 
   // Stream (returns both original and proxied URLs)
   app.get('/api/v2/moviebox/stream', async (req: Request, res: Response) => {
-    const { subjectId, se, ep, quality, format } = req.query;
+    const { subjectId, detailPath, se, ep, quality, format } = req.query;
     if (!subjectId) {
       return res.status(400).json({ status: false, error: "Parameter 'subjectId' required" });
     }
 
     try {
-      const qs = new URLSearchParams();
-      if (se) qs.set('se', String(se));
-      if (ep) qs.set('ep', String(ep));
-      if (quality) qs.set('quality', String(quality));
-      if (format) qs.set('format', String(format));
+      // First need detailPath if not provided
+      let dp = detailPath as string | undefined;
+      if (!dp) {
+        // Get detail via TUNZY search or detail lookup — need the detailPath
+        // Fallback: try to get detail by subjectId via mobile API? Or return error
+        return res.status(400).json({
+          status: false,
+          error: "Parameter 'detailPath' required (get it from /search)",
+        });
+      }
 
-      const upstream = await fetchWithRetry(() =>
-        axios.get(
-          `${PYTHON_STREAM_API}/api/stream/${subjectId}?${qs.toString()}`,
-          { timeout: 90000 }
-        )
-      );
+      const season = parseInt(se as string) || 0;
+      const episode = parseInt(ep as string) || 0;
+      const streams = await getSourcesTunzy(subjectId as string, dp, season, episode);
 
-      const host = req.headers.host || 'apis.megan.qzz.io';
-      const protocol = (req.headers['x-forwarded-proto'] as string) || 'https';
-      const baseUrl = `${protocol}://${host}`;
+      // Filter by quality/format if provided
+      let filtered = streams;
+      if (quality) {
+        const q = String(quality).toLowerCase();
+        if (q === 'highest') {
+          filtered = streams.slice(0, 1);
+        } else if (q === 'lowest') {
+          filtered = streams.slice(-1);
+        } else {
+          filtered = streams.filter((st) => st.quality.toLowerCase().includes(q));
+        }
+      }
+      if (format) {
+        filtered = filtered.filter((st) => st.format.toLowerCase() === String(format).toLowerCase());
+      }
 
-      const streams = (upstream.data.streams || []).map((s: any) => ({
-        ...s,
-        proxy_url: `${baseUrl}/api/v2/moviebox/proxy-v3?url=${encodeURIComponent(s.url)}`,
-      }));
+      // Rewrite proxy URLs to use PUBLIC_API_HOST
+      const publicHost = process.env.PUBLIC_API_HOST || 'megan-apis.go.altare.global';
+      const baseUrl = `https://${publicHost}`;
+
+      const streamsWithProxy = filtered.map((st) => {
+        const proxyQs = new URLSearchParams({ url: st.url });
+        if (st.required_headers?.Referer) proxyQs.set('referer', st.required_headers.Referer);
+        if (st.required_headers?.Origin) proxyQs.set('origin', st.required_headers.Origin);
+        if (st.required_headers?.['User-Agent']) proxyQs.set('ua', st.required_headers['User-Agent']);
+        return {
+          ...st,
+          proxy_url: `${baseUrl}/api/v2/moviebox/proxy-v3?${proxyQs.toString()}`,
+        };
+      });
 
       return res.json({
         status: true,
         provider: "Moviebox",
-        source: "python-bridge",
-        subject_id: upstream.data.subject_id,
-        season: upstream.data.season,
-        episode: upstream.data.episode,
-        count: streams.length,
-        available_formats: upstream.data.available_formats || [],
-        streams,
-        note: upstream.data.note,
+        source: "tunzy-node",
+        subject_id: subjectId,
+        season,
+        episode,
+        count: streamsWithProxy.length,
+        streams: streamsWithProxy,
+        note: "TUNZY Node-native — no Python bridge. Use proxy_url for browser playback.",
       });
     } catch (e: any) {
       return res.status(502).json({
         status: false,
         error: e.message,
-        hint: "Python API may be cold-starting. Retry in 30s.",
       });
     }
   });
 
-  // Ranking
   app.get('/api/v2/moviebox/ranking', async (req: Request, res: Response) => {
     const name = req.query.name as string;
     const page = parseInt(req.query.page as string) || 1;
@@ -376,42 +398,48 @@ export function registerMovieboxRoutes(app: Express): void {
   app.get('/api/v2/moviebox/proxy-v3', async (req: Request, res: Response) => {
     const url = req.query.url as string;
     if (!url) return res.status(400).json({ status: false, error: "Parameter 'url' required" });
+    if (!/^https?:\/\//i.test(url)) return res.status(400).json({ status: false, error: "Invalid URL" });
 
-    const qs = new URLSearchParams({ url });
-    for (const k of ['download', 'sub_id', 'se', 'ep', 'quality']) {
-      if (req.query[k]) qs.set(k, String(req.query[k]));
-    }
+    const referer = (req.query.referer as string) || 'https://moviebox01.com/';
+    const origin = (req.query.origin as string) || referer.replace(/\/$/, '');
+    const ua = (req.query.ua as string) || 'Mozilla/5.0';
 
     try {
-      const upstream = await axios.get(
-        `${PYTHON_STREAM_API}/proxy?${qs.toString()}`,
-        {
-          responseType: 'stream',
-          timeout: 60000,
-          headers: { ...(req.headers.range ? { Range: req.headers.range } : {}) },
-          validateStatus: () => true,
-        }
-      );
-
-      const headersToRelay = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition'];
-      headersToRelay.forEach((h) => {
-        const v = upstream.headers[h];
-        if (v) res.setHeader(h, v as string);
+      const upstream = await fetch(url, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: {
+          'User-Agent': ua,
+          'Referer': referer,
+          'Origin': origin,
+          ...(req.headers.range ? { Range: req.headers.range } : {}),
+        },
       });
+
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'video/mp4');
+      const cl = upstream.headers.get('content-length');
+      if (cl) res.setHeader('Content-Length', cl);
+      const cr = upstream.headers.get('content-range');
+      if (cr) res.setHeader('Content-Range', cr);
+      if (upstream.headers.get('accept-ranges')) {
+        res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges')!);
+      }
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.status(upstream.status || 200);
-      upstream.data.pipe(res);
+      res.status(upstream.status);
+
+      if (req.method === 'HEAD' || !upstream.body) return res.end();
+      
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(Buffer.from(value));
+      }
+      res.end();
     } catch (e: any) {
-      if (!res.headersSent) return res.status(502).json({ status: false, error: e.message });
+      if (!res.headersSent) {
+        res.status(502).json({ status: false, error: e.message });
+      }
     }
   });
 
-  console.log("✅ Moviebox Routes Registered (v3.7.1 - Multi-domain fallback):");
-  console.log("  GET /api/v2/search/moviebox");
-  console.log("  GET /api/v2/moviebox/home");
-  console.log("  GET /api/v2/moviebox/trending");
-  console.log("  GET /api/v2/moviebox/detail");
-  console.log("  GET /api/v2/moviebox/stream");
-  console.log("  GET /api/v2/moviebox/ranking");
-  console.log("  GET /api/v2/moviebox/proxy");
-}
+  
