@@ -7,7 +7,7 @@ import type { Express, Request, Response } from 'express';
 const API_HOST = 'h5-api.aoneroom.com';
 const MOVIES_ORIGIN = 'https://netnaija.film';
 const MOVIES_CLIENT_TOKEN = '1782669587,8e1d0d7e7f49451b0d5df14699a7e317';
-const WEB_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36';
+const WEB_UA = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36';
 
 // Try all web BFF domains — each returns slightly different streams
 const WEB_DOMAINS = [
@@ -114,14 +114,15 @@ async function getStreams(subjectId: string, detailPath: string, se = 0, ep = 0)
       const res = await fetch(`${domain}/wefeed-h5api-bff/subject/play?${qs}`, {
         headers: {
           'Host': host,
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36',
+          'Referer': `${domain}/movies/${detailPath}?id=${subjectId}&type=/movie/detail&detailSe=${se}&detailEp=${ep}&lang=en`,
           'Accept': 'application/json',
-          'Authorization': `Bearer ${token}`,
-          'User-Agent': WEB_UA,
-          'Origin': domain,
-          'Referer': `${domain}/videoPlayPage/${detailPath}`,
-          'x-client-info': '{"timezone":"Africa/Lagos"}',
+          'x-client-info': '{"timezone":"Asia/Calcutta"}',
           'x-request-lang': 'en',
-          'save-data': 'on',
+          'x-vip-restrict': '0',
+          'x-no-high-risk-restrict': '0',
+          'x-source': 'moviebox',
+          'Authorization': `Bearer ${token}`,
         },
         signal: AbortSignal.timeout(12000),
       });
