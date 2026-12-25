@@ -325,6 +325,59 @@ export function registerTunzyRoutes(app: Express): void {
     }
   });
 
+
+  // ─── DEBUG: test each web domain individually ─────────────────────────
+  app.get('/api/v2/tunzy/debug-domains', async (req: Request, res: Response) => {
+    const subjectId = (req.query.subjectId as string) || '8906247916759695608';
+    const detailPath = (req.query.detailPath as string) || 'avatar-WLDIi21IUBa';
+    const token = await getToken();
+    const results: any[] = [];
+
+    for (const domain of WEB_DOMAINS) {
+      const host = new URL(domain).host;
+      const t0 = Date.now();
+      try {
+        const qs = `subjectId=${subjectId}&se=0&ep=0&detailPath=${encodeURIComponent(detailPath)}&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1`;
+        const res2 = await fetch(`${domain}/wefeed-h5api-bff/subject/play?${qs}`, {
+          headers: {
+            'Host': host,
+            'Accept': 'application/json',
+            'Authorization': `Bearer ${token}`,
+            'User-Agent': WEB_UA,
+            'Origin': domain,
+            'Referer': `${domain}/videoPlayPage/${detailPath}`,
+            'x-client-info': '{"timezone":"Africa/Lagos"}',
+            'x-request-lang': 'en',
+            'save-data': 'on',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        const elapsed = Date.now() - t0;
+        let json: any = null;
+        try { json = await res2.json(); } catch {}
+        results.push({
+          domain,
+          status: res2.status,
+          elapsed_ms: elapsed,
+          code: json?.code,
+          streams: json?.data?.streams?.length || 0,
+          dash: json?.data?.dash?.length || 0,
+          first_quality: json?.data?.streams?.[0]?.resolutions || null,
+          error: !res2.ok ? `HTTP ${res2.status}` : null,
+        });
+      } catch (e: any) {
+        results.push({
+          domain,
+          status: 0,
+          elapsed_ms: Date.now() - t0,
+          error: e.message,
+          cause: e.cause?.code || null,
+        });
+      }
+    }
+    return res.json({ results });
+  });
+
   console.log('✅ TUNZY Routes Registered (Node-native MovieBox):');
   console.log('  GET /api/v2/tunzy/health');
   console.log('  GET /api/v2/tunzy/search?q=');
