@@ -1994,5 +1994,43 @@ app.get('/api/debug/pithos-bootstrap', async (_req, res) => {
   }
 });
 
+
+  app.get('/api/debug/tunzy-test', async (_req, res) => {
+    const API_HOST = 'h5-api.aoneroom.com';
+    const MOVIES_ORIGIN = 'https://netnaija.film';
+    const MOVIES_CLIENT_TOKEN = '1782669587,8e1d0d7e7f49451b0d5df14699a7e317';
+    try {
+      const r1 = await fetch(`https://${API_HOST}/wefeed-h5api-bff/home`, {
+        headers: {
+          'Host': API_HOST,
+          'Accept': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36',
+          'Origin': MOVIES_ORIGIN,
+          'Referer': `${MOVIES_ORIGIN}/`,
+          'x-client-info': '{"timezone":"Africa/Lagos"}',
+          'x-client-token': MOVIES_CLIENT_TOKEN,
+          'x-request-lang': 'en',
+          'save-data': 'on',
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      const xUser = r1.headers.get('x-user');
+      return res.json({
+        ok: r1.status === 200 && !!xUser,
+        token_step: r1.status,
+        got_token: !!xUser,
+        token_preview: xUser ? JSON.parse(xUser).token?.slice(0, 40) : null,
+        note: 'If ok:true, TUNZY h5-api works from Altare IP',
+      });
+    } catch (e: any) {
+      return res.json({
+        ok: false,
+        error: e.message,
+        cause: e.cause?.code || e.cause?.message || null,
+        note: 'Network error — h5-api blocked from Altare',
+      });
+    }
+  });
+
   return httpServer;
 }
