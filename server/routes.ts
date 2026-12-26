@@ -2034,5 +2034,97 @@ app.get('/api/debug/pithos-bootstrap', async (_req, res) => {
     }
   });
 
+
+  app.get('/api/debug/movie-sources-test', async (_req, res) => {
+    const TMDB_API_KEY = process.env.TMDB_API_KEY;
+    const results: any = {};
+
+    // VidZee
+    try {
+      const r = await fetch('https://core.vidzee.wtf/streams/movie/19995?s=dcloud&e=0', {
+        headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://player.vidzee.wtf/' },
+        signal: AbortSignal.timeout(10000),
+      });
+      const j: any = await r.json().catch(() => ({}));
+      results.vidzee = { ok: r.status === 200 && !!j.url, status: r.status, url: j.url?.slice(0, 80) };
+    } catch (e: any) {
+      results.vidzee = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    // MP4Hydra
+    try {
+      const slug = 'avatar-2009';
+      const form = new URLSearchParams();
+      form.append('v', '8');
+      form.append('z', JSON.stringify([{ s: slug, t: 'movie', se: null, ep: null }]));
+      const r = await fetch('https://mp4hydra.org/info2?v=8', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0', 'Origin': 'https://mp4hydra.org', 'Referer': `https://mp4hydra.org/movie/${slug}` },
+        body: form.toString(),
+        signal: AbortSignal.timeout(10000),
+      });
+      const j: any = await r.json().catch(() => ({}));
+      results.mp4hydra = { ok: r.status === 200 && (j.playlist?.length || 0) > 0, status: r.status, videos: j.playlist?.length || 0 };
+    } catch (e: any) {
+      results.mp4hydra = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    // 4KHDHub — domain fetch + search
+    try {
+      const dr = await fetch('https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json', { signal: AbortSignal.timeout(10000) });
+      const domains: any = await dr.json();
+      const base = domains['4khdhub'];
+      const r = await fetch(`${base}/?s=Avatar`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+      const html = await r.text();
+      results['4khdhub'] = { ok: r.status === 200 && html.includes('card-grid'), status: r.status, domain: base, html_len: html.length };
+    } catch (e: any) {
+      results['4khdhub'] = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    // MoviesMod
+    try {
+      const dr = await fetch('https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json', { signal: AbortSignal.timeout(10000) });
+      const domains: any = await dr.json();
+      const base = domains.moviesmod;
+      const r = await fetch(`${base}/?s=Avatar`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+      const html = await r.text();
+      results.moviesmod = { ok: r.status === 200 && html.includes('latestPost'), status: r.status, domain: base, html_len: html.length };
+    } catch (e: any) {
+      results.moviesmod = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    // UHDMovies
+    try {
+      const dr = await fetch('https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json', { signal: AbortSignal.timeout(10000) });
+      const domains: any = await dr.json();
+      const base = domains['UHDMovies'];
+      const r = await fetch(`${base}/search/Avatar`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+      const html = await r.text();
+      results.uhdmovies = { ok: r.status === 200 && html.includes('gridlove'), status: r.status, domain: base, html_len: html.length };
+    } catch (e: any) {
+      results.uhdmovies = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    // VidSrc
+    try {
+      const r = await fetch('https://vidsrc.xyz/embed/movie/tt0499549', { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+      const html = await r.text();
+      results.vidsrc = { ok: r.status === 200 && html.includes('serversList'), status: r.status, html_len: html.length };
+    } catch (e: any) {
+      results.vidsrc = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    // Vixsrc
+    try {
+      const r = await fetch('https://vixsrc.to/movie/19995', { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+      const html = await r.text();
+      results.vixsrc = { ok: r.status === 200 && html.includes('masterPlaylist'), status: r.status, html_len: html.length };
+    } catch (e: any) {
+      results.vixsrc = { ok: false, error: e.message, cause: e.cause?.code };
+    }
+
+    return res.json({ results });
+  });
+
   return httpServer;
 }
