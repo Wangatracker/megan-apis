@@ -1,3 +1,6 @@
+import { registerCoinRoutes } from "./coin-routes";
+import { registerHistoryRoutes } from "./history-routes";
+import { registerFavoritesRoutes } from "./favorites-routes";
 import dns from "dns";
 dns.setDefaultResultOrder("ipv4first");
 import { registerWebToZipRoutes } from "./web-to-zip-routes";
