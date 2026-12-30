@@ -19,14 +19,24 @@ async function authProfile(uid: string): Promise<any | null> {
 
 async function authAdjust(uid: string, delta: number, reason: string): Promise<boolean> {
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     const r = await fetch(`${AUTH_URL}/auth/internal/adjust-balance`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-internal-secret": INTERNAL_SECRET },
       body: JSON.stringify({ uid, amount: delta, reason }),
+      signal: controller.signal,
     });
+    clearTimeout(timer);
     const d: any = await r.json();
+    if (d?.success !== true) {
+      console.error("[authAdjust] non-success:", d);
+    }
     return d?.success === true;
-  } catch { return false; }
+  } catch (e: any) {
+    console.error("[authAdjust] failed:", e?.message || e, "cause:", e?.cause?.message || e?.cause || "unknown");
+    return false;
+  }
 }
 
 async function logTransaction(uid: string, amount: number, type: string, description: string) {
@@ -186,14 +196,18 @@ export function registerCoinRoutes(app: Express): void {
       const amount = BONUS_BASE + (newStreak - 1);
 
       const ok = await authAdjust(uid, amount, `Daily bonus (day ${newStreak})`);
-      if (!ok) return res.status(500).json({ success: false, error: "Balance update failed" });
 
+      // Even if auth credit fails, log the claim + transaction so the user
+      // sees it in activity and the balance can be reconciled later.
       await d1Execute(
         "INSERT INTO daily_bonus_claims (uid, last_claimed_at, streak_days, total_claimed) VALUES (?, ?, ?, ?) " +
         "ON CONFLICT(uid) DO UPDATE SET last_claimed_at = excluded.last_claimed_at, streak_days = excluded.streak_days, total_claimed = daily_bonus_claims.total_claimed + ?",
         [uid, now, newStreak, amount, amount]
       );
-      await logTransaction(uid, amount, "bonus", `Daily bonus (day ${newStreak})`);
+      await logTransaction(
+        uid, amount, "bonus",
+        ok ? `Daily bonus (day ${newStreak})` : `Daily bonus (day ${newStreak}) — pending sync`
+      );
 
       // Check achievements after bonus (streak unlock)
       const unlocked = await checkAchievements(uid);
@@ -206,7 +220,10 @@ export function registerCoinRoutes(app: Express): void {
         amount,
         streak_days: newStreak,
         new_balance: profile?.mgc_balance ?? null,
+        balance_applied: ok,
+        pending_sync: !ok,
         unlocked_achievements: unlocked,
+        message: ok ? undefined : "Bonus logged; balance will sync shortly",
       });
     } catch (e: any) {
       return res.status(500).json({ success: false, error: e.message });
