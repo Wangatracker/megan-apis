@@ -13,7 +13,6 @@
     "postinstall": "node scripts/install-ytdlp.cjs"
   },
   "dependencies": {
-    "@curl-cffi-node/linux-arm64-gnu": "^0.1.8",
     "@vreden/youtube_scraper": "^1.2.9",
     "acorn": "^8.16.0",
     "acrcloud": "^1.4.0",
